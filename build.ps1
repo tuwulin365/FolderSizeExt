@@ -55,6 +55,25 @@ if (Test-Path $dllPath) {
 $cxx = @('/nologo','/W4','/EHsc','/DUNICODE','/D_UNICODE','/MT','/Zi','/Gy','/std:c++17','/D_WIN32_WINNT=0x0A00')
 if ($Config -eq 'Debug') { $cxx += '/Od' } else { $cxx += '/O2' }
 
+# ---- Version: declared HERE and nowhere else ----
+# Goes into the PE header (/VERSION) and the VERSIONINFO resource (src\common\version.rc), so it is
+# visible in Explorer's Properties -> Details and via (Get-Item x).VersionInfo.
+$Version = '1.0.0'
+$verMajor, $verMinor, $verPatch = $Version.Split('.') | ForEach-Object { [int]$_ }
+$rc = "$sdk\bin\$sdkv\x64\rc.exe"
+if (-not (Test-Path $rc)) { throw "rc.exe not found at $rc" }
+# Compiles version.rc once per binary. Only numbers go on the command line (rc's /d parsing
+# splits on spaces); the per-binary description lives in version.rc keyed on FSE_INTERNAL_NAME.
+function Invoke-Rc([string]$OutObj, [int]$InternalName) {
+    $defs = @("/d", "FSE_VER_MAJOR=$verMajor", "/d", "FSE_VER_MINOR=$verMinor", "/d", "FSE_VER_PATCH=$verPatch", "/d", "FSE_INTERNAL_NAME=$InternalName")
+    if ($Config -eq 'Debug') { $defs += @('/d', '_DEBUG') }
+    $r = & $rc /nologo "/fo$OutObj" "/i$sdk\Include\$sdkv\um" @defs "$root\src\common\version.rc" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "rc failed: $r" }
+}
+$verObjDir = "$obj\ver"
+New-Item -ItemType Directory -Force -Path $verObjDir | Out-Null
+$verLink = @("/VERSION:$verMajor.$verMinor")
+
 # NOTE: the parameter must not be named $Args - that is PowerShell's automatic variable and
 # binding to it silently yields an empty array (cl then prints its usage banner and exits 0).
 function Invoke-Cl([string[]]$ClArgs) {
@@ -79,14 +98,16 @@ try {
 Write-Host "=== FolderSizeHook.dll ==="
 $hookSrcs = @('src\hook\dllmain.cpp','src\hook\hooks.cpp','src\hook\everything_pipe.cpp','src\hook\path_utils.cpp','src\common\symbol_resolver.cpp') |
     ForEach-Object { "$root\$_" }
+Invoke-Rc "$verObjDir\FolderSizeHook.res" 1
 Invoke-Cl (@($cxx) + @("/I`"$root\third_party\detours`"", "/I`"$root\src\common`"", "/Fo`"$obj\\`"", "/LD") + $hookSrcs + $detourObjs + @(
     "/link", "/OUT:`"$out\FolderSizeHook.dll`"", "/PDB:`"$out\FolderSizeHook.pdb`"",
-    "user32.lib", "ole32.lib", "shell32.lib", "shlwapi.lib", "propsys.lib", "/DEF:`"$root\src\hook\FolderSizeHook.def`"", "/INCREMENTAL:NO"))
+    "user32.lib", "ole32.lib", "shell32.lib", "shlwapi.lib", "propsys.lib", "/DEF:`"$root\src\hook\FolderSizeHook.def`"", "/INCREMENTAL:NO") + $verLink + @("$verObjDir\FolderSizeHook.res"))
 
 Write-Host "=== FolderSizeAgent.exe ==="
 # GUI subsystem: no console window. The entry point is forced to wmainCRTStartup so wmain() stays as is.
+Invoke-Rc "$verObjDir\FolderSizeAgent.res" 2
 Invoke-Cl (@($cxx) + @("/Fo`"$obj\\`"", "/Fe`"$out\FolderSizeAgent.exe`"") + @("$root\src\agent\main.cpp") + @(
-    "/link", "/PDB:`"$out\FolderSizeAgent.pdb`"", "/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup", "user32.lib", "ole32.lib", "shell32.lib", "advapi32.lib", "psapi.lib", "/INCREMENTAL:NO"))
+    "/link", "/PDB:`"$out\FolderSizeAgent.pdb`"", "/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup", "user32.lib", "ole32.lib", "shell32.lib", "advapi32.lib", "psapi.lib", "/INCREMENTAL:NO") + $verLink + @("$verObjDir\FolderSizeAgent.res"))
 
 Write-Host "=== symtest.exe ==="
 Invoke-Cl (@($cxx) + @("/I`"$root\src\common`"", "/Fo`"$obj\\`"", "/Fe`"$out\symtest.exe`"") + @("$root\src\common\symbol_resolver.cpp", "$root\src\tools\symtest.cpp") + @(

@@ -1,3 +1,5 @@
+# FolderSizeExt V1.0.0
+
 在 Win10 资源管理器"详细信息"视图里让文件夹的"大小"列显示递归大小，数据来自 Everything 1.5 的索引。用 AI 写的。
 
 效果：`C:\` 下 `Windows` 显示 `20.5 GB`，`Program Files` 显示 `3.49 GB`，`shell32.dll` 显示 `7.27 MB`——单位自动在 KB/MB/GB 间切换，千分位和列宽都和 Explorer 原生文件大小一致，所以排序、复制对话框、"详细信息"窗格都不受影响。想要 Explorer 原生的 `21,511,225 KB` 一律 KB 格式，把 `FolderSizeHook.ini` 里的 `FolderUnit`（文件夹）和 `FileUnit`（文件）改成 `kb`（见下面"配置"一节）。
@@ -73,9 +75,21 @@ FileUnit=auto
 
 首次进入 35 个文件夹总共约 4 ms。排序会为每个可见行反复查询属性，没有缓存的话 1814 次都要走 `BindToObject` + 管道（约 340 ms，会卡）；有了缓存实际约 40 ms。
 
+## 系统要求
+
+| 项目 | 要求 |
+|---|---|
+| 操作系统 | **Windows 10 / Windows 11，64 位**。实测 Windows 10 Enterprise LTSC 2021（19044）；其他 Win10 正式版和 Win11 共用同一套 `windows.storage.dll` 架构，理论可用但未逐一验证 |
+| 依赖软件 | [Everything 1.5](https://www.voidtools.com/) 在运行，且开启"文件夹大小"索引（`filelist_index_folder_size=1`，1.5 默认开） |
+| 权限 | 普通用户即可（Agent 注入的是当前用户会话里的 explorer.exe） |
+
+**为什么不支持其他系统**：钩子挂在 `windows.storage.dll` 的 5 个内部函数上（`CFSFolder::_GetSize` 等，见上），这些类是 Windows 10 才有的；Windows 7 / 8 / 8.1 的 shell 在 `shell32.dll` 里是另一套结构，符号解析不到，DLL 会放弃安装而不是崩溃——但也没有功能。32 位系统、ARM64 原生 explorer 和 Server 2016 之前的版本同理不支持（Server 2016/2019/2022 基于 Win10 内核，理论可用未验证）。Everything 1.5 本身也要求 Win10+。
+
+**Windows Update 之后**：函数地址不靠硬编码偏移，每次新版本的 `windows.storage.dll` 第一次注入时会重新从微软符号服务器下载对应 PDB（约 27 MB，缓存到 `symbols\`），重启 explorer 后自动适配，不需要更新本程序。
+
 ## 安装
 
-需要 MSVC 2022 + Windows SDK（含 Debugging Tools，为了 `dbghelp.dll`/`symsrv.dll`），Everything 1.5 必须在运行且开启了"文件夹大小"索引（`filelist_index_folder_size=1`，Everything 1.5 默认开）。
+从源码构建需要 MSVC 2022 + Windows SDK（含 Debugging Tools，为了 `dbghelp.dll`/`symsrv.dll`）。版本号在 `build.ps1` 的 `$Version` 一处声明，编译进 DLL/EXE 的版本资源（文件属性 → 详细信息可见）。
 
 ```powershell
 .\build.ps1
@@ -124,7 +138,7 @@ FileUnit=auto
 
 ---
 
-Shows recursive folder sizes in Windows 10 Explorer's Details view "Size" column, sourced from the Everything 1.5 index. Written with AI.
+Shows recursive folder sizes in Windows 10/11 (64-bit) Explorer's Details view "Size" column, sourced from the Everything 1.5 index. Written with AI.
 
 - A resident `FolderSizeAgent.exe` (GUI subsystem, no window, logs to `foldersize_agent.log`) finds every `explorer.exe` (including separate `/factory,...-Embedding` folder-window processes) and injects `FolderSizeHook.dll` via `CreateRemoteThread(LoadLibraryW)` every 2 seconds.
 - The DLL hooks 5 internal `windows.storage.dll` functions with Detours. **No hardcoded offsets or signature scanning** - addresses come from the public Microsoft symbol server via dbghelp (`Windows.Storage.pdb`, cached under `symbols\`), so it survives Windows updates that replace the DLL.
