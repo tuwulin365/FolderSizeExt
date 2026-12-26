@@ -14,10 +14,12 @@ struct InstallReport {
 // given windows.storage.dll build this downloads ~26 MB from msdl. Call from a worker thread.
 bool Install(const std::wstring& symbolCacheDir, InstallReport& report);
 
-// How the Size column text of a folder is formatted. Read from FolderSizeHook.ini next to the DLL
-// at install time (key "Unit" under [FolderSize]); reloadable with ReloadConfig().
+// How the Size column text is formatted. Read from FolderSizeHook.ini next to the DLL at install
+// time (keys "FolderUnit" for folders and "FileUnit" for files under [FolderSize], default auto);
+// reloadable with ReloadConfig().
 enum class SizeUnit { kb, auto_ };    // kb: Explorer's native "N KB"; auto: "N KB / N.N MB / N.NN GB"
-SizeUnit GetSizeUnit();
+SizeUnit GetSizeUnit();               // folders
+SizeUnit GetFileSizeUnit();           // files
 void ReloadConfig();
 
 void SetEnabled(bool on);
@@ -42,8 +44,9 @@ struct Stats {
     long long igvRetBstr;            // Item_GetValue(System.Size) returned VT_BSTR (pre-formatted)
     long long igvRetOther;           // ... anything else (VT_EMPTY etc.)
     long long igvAccessMask;         // OR of every accessMode seen on a System.Size lookup
-    long long fmtCalls;              // StrFormatKBSizeW hook entries
-    long long fmtAuto;               // ... reformatted by us (matched a folder size we just returned)
+    long long fmtCalls;              // PSFormatForDisplayAlloc hook entries
+    long long fmtAuto;               // ... folder sizes reformatted by us (FolderUnit=auto)
+    long long fmtFileAuto;           // ... file sizes reformatted by us (FileUnit=auto)
 };
 Stats GetStats();
 

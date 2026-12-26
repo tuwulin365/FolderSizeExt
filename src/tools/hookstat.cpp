@@ -108,18 +108,18 @@ int wmain(int argc, wchar_t** argv) {
         if (reload) {
             DWORD r = RemoteCall0(t.proc, "FolderSizeHook_ReloadConfig");
             if (r == 0xFFFFFFFF) wprintf(L"pid %lu: reload call failed (older DLL without FolderSizeHook_ReloadConfig?)\n", t.pid);
-            else wprintf(L"pid %lu: reloaded FolderSizeHook.ini -> Unit=%ls\n", t.pid, r ? L"auto" : L"kb");
+            else wprintf(L"pid %lu: reloaded FolderSizeHook.ini -> FolderUnit=%ls FileUnit=%ls\n", t.pid, (r & 1) ? L"auto" : L"kb", (r & 2) ? L"auto" : L"kb");
             continue;
         }
         DWORD64 fnAddr = RemoteExport(t.proc, t.remoteDll, kExport);
         if (!fnAddr) { wprintf(L"pid %lu: export %hs not found in remote image\n", t.pid, kExport); continue; }
         LPTHREAD_START_ROUTINE fn = (LPTHREAD_START_ROUTINE)fnAddr;
-        LONG64* remote = (LONG64*)VirtualAllocEx(t.proc, nullptr, 18 * sizeof(LONG64), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        LONG64* remote = (LONG64*)VirtualAllocEx(t.proc, nullptr, 19 * sizeof(LONG64), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (!remote) { wprintf(L"pid %lu: VirtualAllocEx failed %lu\n", t.pid, GetLastError()); continue; }
         HANDLE th = CreateRemoteThread(t.proc, nullptr, 0, fn, remote, 0, nullptr);
         if (!th) { wprintf(L"pid %lu: CreateRemoteThread failed %lu\n", t.pid, GetLastError()); VirtualFreeEx(t.proc, remote, 0, MEM_RELEASE); continue; }
         DWORD wr = WaitForSingleObject(th, 5000); CloseHandle(th);
-        LONG64 v[18] = {};
+        LONG64 v[19] = {};
         SIZE_T rd = 0;
         ReadProcessMemory(t.proc, remote, v, sizeof(v), &rd);
         VirtualFreeEx(t.proc, remote, 0, MEM_RELEASE);
@@ -134,7 +134,7 @@ int wmain(int argc, wchar_t** argv) {
         wprintf(L"  Everything pipe        : %lld queries, %lld us total, %.1f us avg, %lld errors\n", v[5], v[6], v[5] ? (double)v[6] / v[5] : 0.0, v[7]);
         wprintf(L"  not indexed (skipped)  : %lld\n", v[8]);
         wprintf(L"  Item_GetValue(Size) ret : UI8=%lld BSTR=%lld other=%lld  accessMode mask=0x%llX\n", v[12], v[13], v[14], v[15]);
-        wprintf(L"  PSFormatForDisplayAlloc : %lld calls, %lld reformatted (auto unit)\n", v[16], v[17]);
+        wprintf(L"  PSFormatForDisplayAlloc : %lld calls, folders %lld + files %lld reformatted\n", v[16], v[17], v[18]);
     }
     for (auto& t : targets) CloseHandle(t.proc);
     return 0;

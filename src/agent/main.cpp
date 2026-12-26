@@ -27,12 +27,21 @@ static std::wstring ExeDir() {
 
 static std::wstring DllPath() { return ExeDir() + L"\\" + kDllName; }
 
+// Logs to foldersize_agent.log next to the exe (UTF-16, same as the DLL's log). The agent is a GUI
+// subsystem binary with no console, so there is no stdout to write to; a file also survives the
+// process and is what uninstall.ps1 keeps for diagnosis.
 static void Log(const wchar_t* fmt, ...) {
     wchar_t buf[1024];
     va_list ap; va_start(ap, fmt); vswprintf_s(buf, fmt, ap); va_end(ap);
     SYSTEMTIME st; GetLocalTime(&st);
-    wprintf(L"[%02u:%02u:%02u] %s\n", st.wHour, st.wMinute, st.wSecond, buf);
-    fflush(stdout);
+    wchar_t line[1200];
+    swprintf_s(line, L"[%04u-%02u-%02u %02u:%02u:%02u] %s\r\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, buf);
+    std::wstring path = ExeDir() + L"\\foldersize_agent.log";
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (GetFileSize(h, nullptr) == 0) { DWORD w; WriteFile(h, "\xFF\xFE", 2, &w, nullptr); }   // BOM so Get-Content -Encoding Unicode reads it
+    DWORD written; WriteFile(h, line, (DWORD)(wcslen(line) * sizeof(wchar_t)), &written, nullptr);
+    CloseHandle(h);
 }
 
 static bool GetProcessStartTime(HANDLE proc, FILETIME& ft) {

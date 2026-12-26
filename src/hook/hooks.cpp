@@ -81,6 +81,7 @@ Stats GetStats() {
     s.igvAccessMask  = InterlockedCompareExchange64((volatile LONG64*)&g_stats.igvAccessMask, 0, 0);
     s.fmtCalls       = InterlockedCompareExchange64((volatile LONG64*)&g_stats.fmtCalls, 0, 0);
     s.fmtAuto        = InterlockedCompareExchange64((volatile LONG64*)&g_stats.fmtAuto, 0, 0);
+    s.fmtFileAuto    = InterlockedCompareExchange64((volatile LONG64*)&g_stats.fmtFileAuto, 0, 0);
     return s;
 }
 
@@ -237,18 +238,19 @@ static HRESULT WINAPI Hook_CRecursiveFolderOperation_Do(void* self) {
     return hr;
 }
 
-// ---- Size text formatting (opt-in via FolderSizeHook.ini: Unit=auto) ----
+// ---- Size text formatting (FolderSizeHook.ini: FolderUnit / FileUnit = kb|auto; default auto) ----
 //
-// Explorer's Details view turns the VT_UI8 we return from _GetSize into text through the property
-// system: IPropertyDescription::FormatValue -> propsys!PSFormatForDisplayAlloc with PDFF_ALWAYSKB
-// for the Size column - verified byte-for-byte ("583 KB", "3,667,788 KB", "0 KB"). Sorting uses the
-// numeric VT_UI8 (measured: Item_GetValue returns VT_UI8 only, never a string), so replacing the
-// text is purely cosmetic. The formatter only sees the PROPVARIANT, so we remember the value we
-// just handed out on this thread and match it; the UI thread formats a row right after asking for
-// its value, which makes a 50 ms same-thread window a safe discriminator.
+// Explorer's Details view turns a VT_UI8 size into text through the property system:
+// IPropertyDescription::FormatValue -> propsys!PSFormatForDisplayAlloc with PDFF_ALWAYSKB for the
+// Size column - verified byte-for-byte ("583 KB", "3,667,788 KB", "0 KB"). Sorting uses the numeric
+// VT_UI8 (measured: Item_GetValue returns VT_UI8 only, never a string), so replacing the text is
+// purely cosmetic. The formatter only sees the PROPVARIANT, so for folders we remember the value
+// we just handed out on this thread and match it (the UI thread formats a row right after asking
+// for its value; a 50 ms same-thread window is a safe discriminator). Files are everything else.
 using PSFormatForDisplayAlloc_t = HRESULT (WINAPI*)(REFPROPERTYKEY, REFPROPVARIANT, PROPDESC_FORMAT_FLAGS, PWSTR*);
 static PSFormatForDisplayAlloc_t g_origFormatAlloc;
-static volatile LONG g_sizeUnitAuto = 0;      // SizeUnit::auto_
+static volatile LONG g_sizeUnitAuto = 0;      // SizeUnit::auto_ for folders
+static volatile LONG g_fileSizeUnitAuto = 0;  // SizeUnit::auto_ for files
 
 static std::wstring SelfDirW() {
     HMODULE self = nullptr;
@@ -257,21 +259,27 @@ static std::wstring SelfDirW() {
     std::wstring s = p; return s.substr(0, s.find_last_of(L'\\'));
 }
 
-void ReloadConfig() {
-    // One key, one file. The hook never reads the .ini; the value is cached in g_sizeUnitAuto.
+// Default "auto" when the key is missing: a brand-new install ships FolderUnit=auto in the ini, and an
+// ini from an older version (which only had "Unit=") deliberately gets the new default as well.
+static bool IniIsAuto(const wchar_t* key) {
     std::wstring ini = SelfDirW() + L"\\FolderSizeHook.ini";
     wchar_t v[32] = L"";
-    GetPrivateProfileStringW(L"FolderSize", L"Unit", L"kb", v, 32, ini.c_str());
-    int auto_ = (_wcsicmp(v, L"auto") == 0 || _wcsicmp(v, L"mb") == 0 || _wcsicmp(v, L"gb") == 0) ? 1 : 0;
-    InterlockedExchange(&g_sizeUnitAuto, auto_);
+    GetPrivateProfileStringW(L"FolderSize", key, L"auto", v, 32, ini.c_str());
+    return _wcsicmp(v, L"auto") == 0 || _wcsicmp(v, L"mb") == 0 || _wcsicmp(v, L"gb") == 0;
+}
+
+void ReloadConfig() {
+    // The hooks never read the .ini; values are cached in the two interlocked flags.
+    InterlockedExchange(&g_sizeUnitAuto, IniIsAuto(L"FolderUnit") ? 1 : 0);
+    InterlockedExchange(&g_fileSizeUnitAuto, IniIsAuto(L"FileUnit") ? 1 : 0);
 }
 
 SizeUnit GetSizeUnit() { return g_sizeUnitAuto ? SizeUnit::auto_ : SizeUnit::kb; }
+SizeUnit GetFileSizeUnit() { return g_fileSizeUnitAuto ? SizeUnit::auto_ : SizeUnit::kb; }
 
-// Text for a folder size in "auto" mode. Below 1 MB keep Explorer's own text (integer KB, locale
-// separator) so small folders read exactly like files. From 1 MB up, use the property system's
-// own PDFF_DEFAULT formatting ("3.49 GB", "582 KB", "1.00 TB") - it honours the user's locale for
-// the decimal separator and is what every other Windows UI shows.
+// Size text in "auto" mode. Below 1 MB keep Explorer's own text (integer KB, locale separator).
+// From 1 MB up, use the property system's own PDFF_DEFAULT formatting ("3.49 GB", "1.00 TB") - it
+// honours the user's locale for the decimal separator and is what every other Windows UI shows.
 static HRESULT FormatSizeAuto(const PROPVARIANT& pv, PWSTR* out) {
     unsigned long long bytes = pv.uhVal.QuadPart;
     if (bytes < 1024ULL * 1024) return g_origFormatAlloc(PKEY_Size, pv, PDFF_ALWAYSKB, out);
@@ -280,13 +288,18 @@ static HRESULT FormatSizeAuto(const PROPVARIANT& pv, PWSTR* out) {
 
 static HRESULT WINAPI Hook_PSFormatForDisplayAlloc(REFPROPERTYKEY key, REFPROPVARIANT pv, PROPDESC_FORMAT_FLAGS flags, PWSTR* out) {
     InterlockedIncrement64(&g_stats.fmtCalls);
-    // Only the Size column, only numbers, only the value we just returned for a folder on this
-    // thread, and only the always-KB presentation Explorer asks for.
-    if (g_installed && g_enabled && g_sizeUnitAuto && out && pv.vt == VT_UI8 && pv.uhVal.QuadPart > 0 &&
-        IsEqualPropertyKey(key, PKEY_Size) && (flags & PDFF_ALWAYSKB) &&
-        pv.uhVal.QuadPart == t_lastSizeValue && GetTickCount() - t_lastSizeTick < 50) {
-        HRESULT hr = FormatSizeAuto(pv, out);
-        if (SUCCEEDED(hr)) { InterlockedIncrement64(&g_stats.fmtAuto); return hr; }
+    // Only the Size column, only numbers, and only the always-KB presentation Explorer asks for.
+    if (g_installed && g_enabled && out && pv.vt == VT_UI8 && pv.uhVal.QuadPart > 0 &&
+        IsEqualPropertyKey(key, PKEY_Size) && (flags & PDFF_ALWAYSKB)) {
+        // Folder: the value we just returned from _GetSize on this thread. File: everything else.
+        bool isFolder = pv.uhVal.QuadPart == t_lastSizeValue && GetTickCount() - t_lastSizeTick < 50;
+        if (isFolder ? g_sizeUnitAuto : g_fileSizeUnitAuto) {
+            HRESULT hr = FormatSizeAuto(pv, out);
+            if (SUCCEEDED(hr)) {
+                if (isFolder) InterlockedIncrement64(&g_stats.fmtAuto); else InterlockedIncrement64(&g_stats.fmtFileAuto);
+                return hr;
+            }
+        }
     }
     return g_origFormatAlloc(key, pv, flags, out);
 }
@@ -356,7 +369,13 @@ bool Install(const std::wstring& symbolCacheDir, InstallReport& report) {
     }
     InterlockedExchange(&g_installed, 1);
     ReloadConfig();
-    report.lines.push_back(GetSizeUnit() == SizeUnit::auto_ ? L"unit: auto (KB/MB/GB)" : L"unit: kb (Explorer native)");
+    {
+        wchar_t line[200];
+        swprintf_s(line, L"unit: folders %ls, files %ls",
+                   GetSizeUnit() == SizeUnit::auto_ ? L"auto (KB/MB/GB)" : L"kb (Explorer native)",
+                   GetFileSizeUnit() == SizeUnit::auto_ ? L"auto (KB/MB/GB)" : L"kb (Explorer native)");
+        report.lines.push_back(line);
+    }
     report.lines.push_back(L"hooks installed");
     return true;
 }

@@ -1,5 +1,5 @@
 param(
-    [string]$Exe = 'D:\Program Files\FolderSizeExt\FolderSizeAgent.exe',
+    [string]$Exe = '',
     [string]$TaskName = 'FolderSizeExtTest',
     [string]$Arguments = '',
     [string]$ProcessName = 'FolderSizeAgent'
@@ -8,7 +8,12 @@ param(
 # This matters when PowerShell itself runs inside a kill-on-close Job (IDE sandboxes do that):
 # anything started with Start-Process dies the moment this script returns. A process launched by
 # the Task Scheduler service has svchost.exe as its parent and outlives the shell.
+# Default -Exe: the installed FolderSizeAgent (resolved from the Startup shortcut via common.ps1).
 $ErrorActionPreference = 'Continue'
+if (-not $Exe) {
+    . (Join-Path $PSScriptRoot 'common.ps1')
+    $Exe = Join-Path (Get-InstallDir) 'FolderSizeAgent.exe'
+}
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
 if ($Arguments) { $action = New-ScheduledTaskAction -Execute $Exe -Argument $Arguments -WorkingDirectory (Split-Path $Exe -Parent) }
 else            { $action = New-ScheduledTaskAction -Execute $Exe -WorkingDirectory (Split-Path $Exe -Parent) }

@@ -1,8 +1,11 @@
 ﻿# End-to-end regression for FolderSizeExt. Every step prints PASS/FAIL with the evidence.
 # Must be run AFTER the agent is started outside this shell (start_agent.ps1).
+param([string]$InstallDir = '')
 $ErrorActionPreference = 'Continue'
 $tools = $PSScriptRoot
-$hookstat = 'D:\Program Files\FolderSizeExt\hookstat.exe'
+. (Join-Path $tools 'common.ps1')
+$InstallDir = Get-InstallDir $InstallDir
+$hookstat = Join-Path $InstallDir 'hookstat.exe'
 $check = Join-Path $tools '..\..\build\Release\check_sizes.exe'
 $script:fail = 0
 
@@ -64,10 +67,17 @@ foreach ($item in $rootFolder.Items()) {
     if ($item.Attributes -band 0x400) { if ($s[$k] -eq '') { $ok++ } else { Write-Host "      $k : reparse point should be blank, got '$($s[$k])'" }; continue }
     $evSize = Everything $full
     if ($evSize -lt 0) { Write-Host "      $k : Everything has no answer"; continue }
+    # Display text -> KB. Default FolderUnit=auto shows MB/GB; the parser accepts both.
+    $shownTxt = ($s[$k] -replace '[,\s]', '')
+    $shown = if     ($shownTxt -match '^(\d+)KB$')        { [long]$matches[1] }
+             elseif   ($shownTxt -match '^(\d+(?:\.\d+)?)MB$') { [long]([double]$matches[1] * 1024) }
+             elseif   ($shownTxt -match '^(\d+(?:\.\d+)?)GB$') { [long]([double]$matches[1] * 1024 * 1024) }
+             elseif   ($shownTxt -match '^(\d+(?:\.\d+)?)TB$') { [long]([double]$matches[1] * 1024 * 1024 * 1024) }
+             else { -1 }
     $kb = [math]::Round($evSize / 1KB)
-    $shownTxt = ($s[$k] -replace '[,\s]', '') -replace 'KB$', ''
-    $shown = if ($shownTxt -match '^\d+$') { [long]$shownTxt } else { -1 }
-    if ([math]::Abs($shown - $kb) -le [math]::Max(1, [math]::Round($kb * 0.0001))) { $ok++ } else { Write-Host "      $k : shown '$($s[$k])' vs Everything $kb KB" }
+    # auto rounds to 2 significant digits, so allow 0.6% (3.49 GB vs 3,667,788 KB); kb mode is exact to 1.
+    $tolerance = if ($s[$k] -match 'KB$') { [math]::Max(1, [math]::Round($kb * 0.0001)) } else { [math]::Round($kb * 0.006) }
+    if ([math]::Abs($shown - $kb) -le $tolerance) { $ok++ } else { Write-Host "      $k : shown '$($s[$k])' vs Everything $kb KB" }
 }
 Step "C:\ folder sizes" ($ok -eq $checked -and $checked -ge 4) "$ok / $checked match"
 
@@ -113,30 +123,43 @@ $s3 = Sizes 'C:\'
 $shown = ($s3.Values | Where-Object { $_ -ne '' }).Count
 Step "Everything back: sizes return" ($shown -ge 4) "$shown of $($s3.Count) shown"
 
-Write-Host "== 6. Unit=auto: folders >= 1 MB read MB/GB, files and small folders stay 'N KB'"
-$ini = 'D:\Program Files\FolderSizeExt\FolderSizeHook.ini'
+Write-Host "== 6. FolderUnit=auto / FileUnit=auto: MB/GB for sizes >= 1 MB, 'N KB' below; each key independent"
+$ini = Join-Path $InstallDir 'FolderSizeHook.ini'
 $iniBackup = [IO.File]::ReadAllText($ini)
-try {
-    [IO.File]::WriteAllText($ini, "[FolderSize]`r`nUnit=auto`r`n", [Text.Encoding]::Default)   # no BOM: GetPrivateProfileString chokes on it
+$mixed = 'C:\out\fs_test\mixed'
+function Set-Ini($folderUnit, $fileUnit) {
+    [IO.File]::WriteAllText($ini, "[FolderSize]`r`nFolderUnit=$folderUnit`r`nFileUnit=$fileUnit`r`n", [Text.Encoding]::Default)   # no BOM: GetPrivateProfileString chokes on it
     $rl = & $hookstat --reload 2>&1 | Out-String
-    Write-Host "      reload: $(($rl -split "`n") | Where-Object { $_ -match 'auto' } | Select-Object -First 1)"
-    $mixed = 'C:\out\fs_test\mixed'
-    New-Item -ItemType Directory -Force -Path "$mixed\bigfolder" | Out-Null
-    Copy-Item 'C:\Windows\System32\shell32.dll', 'C:\Windows\explorer.exe' "$mixed\bigfolder\" -Force
-    Copy-Item 'C:\Windows\System32\notepad.exe', 'C:\Windows\System32\cmd.exe' "$mixed\" -Force
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'open_folder.ps1') -Path $mixed | Out-Null
+    Write-Host "      reload: $(($rl -split "`n") | Where-Object { $_ -match 'Unit=' } | Select-Object -First 1)"
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'renavigate.ps1') -Path $mixed -Detour 'C:\out' | Out-Null
     Start-Sleep 3
-    $sm = Sizes $mixed 3
-    $bigOk = $sm['bigfolder'] -match '^\d+(\.\d+)? MB$'
-    $fileOk = ($sm['cmd.exe'] -match 'KB$') -and ($sm['notepad.exe'] -match 'KB$')
-    foreach ($k in $sm.Keys) { Write-Host "      $k = '$($sm[$k])'" }
-    Step "auto unit" ($bigOk -and $fileOk) "bigfolder='$($sm['bigfolder'])' cmd.exe='$($sm['cmd.exe'])'"
+    $m = Sizes $mixed 5
+    foreach ($k in $m.Keys) { Write-Host "      $k = '$($m[$k])'" }
+    return $m
+}
+try {
+    New-Item -ItemType Directory -Force -Path "$mixed\bigfolder" | Out-Null
+    Copy-Item 'C:\Windows\System32\shell32.dll', 'C:\Windows\explorer.exe' "$mixed\bigfolder\" -Force
+    Copy-Item 'C:\Windows\System32\shell32.dll', 'C:\Windows\explorer.exe', 'C:\Windows\System32\notepad.exe', 'C:\Windows\System32\cmd.exe' "$mixed\" -Force
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'open_folder.ps1') -Path $mixed | Out-Null
+    Start-Sleep 2
+    # 6a: folders auto, files native
+    $m = Set-Ini 'auto' 'kb'
+    $okA = ($m['bigfolder'] -match '^\d+(\.\d+)? MB$') -and ($m['explorer.exe'] -match '^\d[\d,]* KB$') -and ($m['cmd.exe'] -match 'KB$')
+    Step "FolderUnit=auto FileUnit=kb" $okA "bigfolder='$($m['bigfolder'])' explorer.exe='$($m['explorer.exe'])'"
+    # 6b: folders native, files auto
+    $m = Set-Ini 'kb' 'auto'
+    $okB = ($m['bigfolder'] -match '^\d[\d,]* KB$') -and ($m['explorer.exe'] -match '^\d+(\.\d+)? MB$') -and ($m['shell32.dll'] -match '^\d+(\.\d+)? MB$') -and ($m['cmd.exe'] -match 'KB$') -and ($m['notepad.exe'] -match 'KB$')
+    Step "FolderUnit=kb FileUnit=auto" $okB "bigfolder='$($m['bigfolder'])' explorer.exe='$($m['explorer.exe'])' shell32.dll='$($m['shell32.dll'])'"
+    # 6c: both auto
+    $m = Set-Ini 'auto' 'auto'
+    $okC = ($m['bigfolder'] -match 'MB$') -and ($m['explorer.exe'] -match 'MB$')
+    Step "FolderUnit=auto FileUnit=auto" $okC "bigfolder='$($m['bigfolder'])' explorer.exe='$($m['explorer.exe'])'"
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'open_folder.ps1') -Path 'C:\' | Out-Null
 } finally {
     [IO.File]::WriteAllText($ini, $iniBackup, [Text.Encoding]::Default)
     & $hookstat --reload | Out-Null
-    if (Test-Path 'C:\out\fs_test\mixed') { Remove-Item 'C:\out\fs_test\mixed' -Recurse -Force -Confirm:$false }
+    if (Test-Path $mixed) { Remove-Item $mixed -Recurse -Force -Confirm:$false }
 }
 
 Write-Host "== 7. Explorer never crashed during the whole run"

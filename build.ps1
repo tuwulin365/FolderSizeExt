@@ -84,8 +84,9 @@ Invoke-Cl (@($cxx) + @("/I`"$root\third_party\detours`"", "/I`"$root\src\common`
     "user32.lib", "ole32.lib", "shell32.lib", "shlwapi.lib", "propsys.lib", "/DEF:`"$root\src\hook\FolderSizeHook.def`"", "/INCREMENTAL:NO"))
 
 Write-Host "=== FolderSizeAgent.exe ==="
+# GUI subsystem: no console window. The entry point is forced to wmainCRTStartup so wmain() stays as is.
 Invoke-Cl (@($cxx) + @("/Fo`"$obj\\`"", "/Fe`"$out\FolderSizeAgent.exe`"") + @("$root\src\agent\main.cpp") + @(
-    "/link", "/PDB:`"$out\FolderSizeAgent.pdb`"", "user32.lib", "ole32.lib", "shell32.lib", "advapi32.lib", "psapi.lib", "/INCREMENTAL:NO"))
+    "/link", "/PDB:`"$out\FolderSizeAgent.pdb`"", "/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup", "user32.lib", "ole32.lib", "shell32.lib", "advapi32.lib", "psapi.lib", "/INCREMENTAL:NO"))
 
 Write-Host "=== symtest.exe ==="
 Invoke-Cl (@($cxx) + @("/I`"$root\src\common`"", "/Fo`"$obj\\`"", "/Fe`"$out\symtest.exe`"") + @("$root\src\common\symbol_resolver.cpp", "$root\src\tools\symtest.cpp") + @(

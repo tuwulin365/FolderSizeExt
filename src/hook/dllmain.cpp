@@ -54,7 +54,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI FolderSizeHook_Status() {
     return g_result ? 1 : 2;
 }
 
-// Fills out[0..17] with the Stats counters (see hooks.h for the order). Designed to be callable via
+// Fills out[0..18] with the Stats counters (see hooks.h for the order). Designed to be callable via
 // CreateRemoteThread: single pointer argument, writes plain int64s, returns the count written.
 extern "C" __declspec(dllexport) DWORD WINAPI FolderSizeHook_GetStats(LONG64* out) {
     if (!out) return 0;
@@ -63,17 +63,18 @@ extern "C" __declspec(dllexport) DWORD WINAPI FolderSizeHook_GetStats(LONG64* ou
                          s.pipeQueries, s.pipeUs, s.pipeErrors, s.notIndexed,
                          s.getItemPropertyCalls, s.reextractCalls, s.itemGetValueSizeCalls,
                          s.igvRetUi8, s.igvRetBstr, s.igvRetOther, s.igvAccessMask,
-                         s.fmtCalls, s.fmtAuto };
-    for (int i = 0; i < 18; i++) out[i] = v[i];
-    return 18;
+                         s.fmtCalls, s.fmtAuto, s.fmtFileAuto };
+    for (int i = 0; i < 19; i++) out[i] = v[i];
+    return 19;
 }
 
-// Re-reads FolderSizeHook.ini (Unit=kb|auto). Callable via CreateRemoteThread: no arguments, returns
-// 1 when the unit option is now "auto". hookstat.exe --reload uses this so a settings change does
-// not need an Explorer restart; already-painted rows update on the next navigation / F5.
+// Re-reads FolderSizeHook.ini (FolderUnit=kb|auto for folders, FileUnit=kb|auto for files). Callable via
+// CreateRemoteThread: no arguments. Returns bit 0 = folders auto, bit 1 = files auto. hookstat.exe
+// --reload uses this so a settings change does not need an Explorer restart; already-painted rows
+// update on the next navigation / F5.
 extern "C" __declspec(dllexport) DWORD WINAPI FolderSizeHook_ReloadConfig(LPVOID) {
     hooks::ReloadConfig();
-    return hooks::GetSizeUnit() == hooks::SizeUnit::auto_ ? 1 : 0;
+    return (hooks::GetSizeUnit() == hooks::SizeUnit::auto_ ? 1 : 0) | (hooks::GetFileSizeUnit() == hooks::SizeUnit::auto_ ? 2 : 0);
 }
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID) {
