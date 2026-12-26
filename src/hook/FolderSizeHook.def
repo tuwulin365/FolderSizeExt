@@ -1,0 +1,5 @@
+LIBRARY   FolderSizeHook
+EXPORTS
+    FolderSizeHook_Status
+    FolderSizeHook_GetStats
+    FolderSizeHook_ReloadConfig
