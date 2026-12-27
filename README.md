@@ -4,6 +4,8 @@
 
 效果：`C:\` 下 `Windows` 显示 `20.5 GB`，`Program Files` 显示 `3.49 GB`，`shell32.dll` 显示 `7.27 MB`——单位自动在 KB/MB/GB 间切换，千分位和列宽都和 Explorer 原生文件大小一致，所以排序、复制对话框、"详细信息"窗格都不受影响。想要 Explorer 原生的 `21,511,225 KB` 一律 KB 格式，把 `FolderSizeHook.ini` 里的 `FolderUnit`（文件夹）和 `FileUnit`（文件）改成 `kb`（见下面"配置"一节）。
 
+![](screenshot.png)
+
 ## 它是怎么做的
 
 - 一个常驻进程 `FolderSizeAgent.exe`（GUI 子系统，**没有窗口**，日志写到安装目录 `foldersize_agent.log`），每 2 秒找所有 `explorer.exe`（包括 `/factory,...-Embedding` 的文件夹窗口进程），用 `CreateRemoteThread(LoadLibraryW)` 把 `FolderSizeHook.dll` 注进去，注入后给打开的窗口发 F5。它必须一直运行：explorer 会重启、新开的文件夹窗口可能是新的 explorer 进程，没人注入就没有文件夹大小。
